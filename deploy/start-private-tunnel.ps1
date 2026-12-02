@@ -34,7 +34,7 @@ try {
     [void]$process.Start()
     $outTask = $process.StandardOutput.ReadToEndAsync()
     $errTask = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit(45000)) { $process.Kill(); throw 'Managed runtime startup timed out.' }
+    if (-not $process.WaitForExit(90000)) { $process.Kill(); throw 'Managed runtime startup timed out.' }
     $output = $outTask.Result
     if ($process.ExitCode -ne 0) { throw 'Managed runtime start failed. Check redacted runtime diagnostics.' }
     $output

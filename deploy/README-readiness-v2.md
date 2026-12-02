@@ -8,3 +8,10 @@ unchanged for other deployments. No socket permissions, SSH authorization,
 profiles, tunnel or firewall settings are changed.
 
 Rollback: remove only that drop-in, daemon-reload and restart the readiness unit.
+
+Windows: watchdog runs now take a per-alias named mutex, compare the
+running command against the reviewed profile and allow 90 seconds for
+startup. Keep the scheduler action attached until the watchdog exits and
+allow a three-minute execution limit. Existing detached VBS launchers
+must use WshShell.Run cmd, 0, True. This does not modify the remote tunnel
+identity or keys. Do not kill unrelated tunnel clients or SSH sessions.
