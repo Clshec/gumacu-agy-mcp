@@ -33,6 +33,47 @@ try {
     if (-not $locked) { exit 0 }
     $statusText = & $client runtimes status $Alias --json 2>$null
     $status = $statusText | ConvertFrom-Json
+    # Local readiness does not prove control-plane authentication.
+    $keyFile = Join-Path $runtime 'key.dpapi'
+    if (-not (Test-Path -LiteralPath $keyFile -PathType Leaf)) { throw 'Dedicated tunnel key is missing.' }
+    $keyItem = Get-Item -LiteralPath $keyFile
+    $keyHash = (Get-FileHash -LiteralPath $keyFile -Algorithm SHA256).Hash
+    $authMarker = Join-Path $logDirectory ($Alias + '.auth-paused')
+    if (Test-Path -LiteralPath $authMarker) {
+        if ((Get-Content -LiteralPath $authMarker -Raw).Trim() -eq $keyHash) {
+            if ($status.process_running) {
+                & $client runtimes stop $Alias --json | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw 'Failed to stop authentication-rejected runtime.' }
+            }
+            exit 0
+        }
+    }
+    $keyCurrent = $true
+    if ($status.process_running -and $status.process.started_at) {
+        $started = [DateTimeOffset]::Parse($status.process.started_at)
+        $keyCurrent = $keyItem.LastWriteTimeUtc -le $started.UtcDateTime
+        # Only classify recent errors from the current managed instance.
+        if ($keyCurrent -and $status.process.log_path -and (Test-Path -LiteralPath $status.process.log_path -PathType Leaf)) {
+            $expired = $false
+            $rows = @(Get-Content -LiteralPath $status.process.log_path -Tail 40)
+            [array]::Reverse($rows)
+            foreach ($row in $rows) {
+                try { $event = $row | ConvertFrom-Json } catch { continue }
+                if ($event.msg -notmatch '^poll failed') { continue }
+                try { $when = [DateTimeOffset]::Parse($event.time) } catch { continue }
+                if ($when -lt $started -or $when -lt [DateTimeOffset]::Now.AddSeconds(-35)) { break }
+                if ($event.status_code -eq 401 -and $event.error_code -eq 'expired_secret_key') { $expired = $true }
+                break
+            }
+            if ($expired -and (Get-FileHash -LiteralPath $keyFile -Algorithm SHA256).Hash -eq $keyHash) {
+                Set-Content -LiteralPath $authMarker -Value $keyHash -Encoding ASCII
+                Add-Content -LiteralPath $logFile -Value "$(Get-Date -Format o) AUTH_PAUSED: dedicated runtime key expired; replace key.dpapi to resume."
+                & $client runtimes stop $Alias --json | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw 'Failed to stop authentication-rejected runtime.' }
+                exit 0
+            }
+        }
+    }
     $protocolHealthy = $true
     if ($status.mcp_health_url) {
         try {
@@ -51,7 +92,7 @@ try {
     if (-not $match.Success) { throw 'Reviewed stdio command is missing.' }
     $expected = $match.Groups[1].Value | ConvertFrom-Json
     $targetCurrent = $status.process -and ($status.process.target_value -eq $expected)
-    if ($status.process_running -and $status.healthy -and $status.ready -and $protocolHealthy -and $targetCurrent) { exit 0 }
+    if ($status.process_running -and $status.healthy -and $status.ready -and $protocolHealthy -and $targetCurrent -and $keyCurrent) { exit 0 }
 
     if ($status.process_running) {
         & $client runtimes stop $Alias --json | Out-Null
@@ -65,7 +106,8 @@ try {
         throw 'Tunnel runtime did not become healthy and ready.'
     }
 
-    Add-Content -LiteralPath $logFile -Value "$(Get-Date -Format o) restarted $Alias successfully"
+    if (Test-Path -LiteralPath $authMarker) { Remove-Item -LiteralPath $authMarker -Force }
+    Add-Content -LiteralPath $logFile -Value "$(Get-Date -Format o) restarted $Alias successfully (local readiness)"
 } catch {
     Add-Content -LiteralPath $logFile -Value "$(Get-Date -Format o) restart failed: $($_.Exception.Message)"
     exit 1
