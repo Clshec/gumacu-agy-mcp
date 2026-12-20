@@ -34,7 +34,7 @@ packages = ["src/alf_control", "src/agy_mcp"]
 exclude = ["**/__pycache__", "**/*.pyc"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "integrations/windows-mcp", "deploy", "docs", "scripts", "tests", "README.md", "LICENSE", "CHANGELOG.md", "pyproject.toml", "uv.lock", "plugin.json", ".codex-plugin/plugin.json", ".app.json"]
+include = ["src", "integrations/windows-mcp", "integrations/antigravity", "deploy", "docs", "scripts", "tests", "README.md", "LICENSE", "CHANGELOG.md", "pyproject.toml", "uv.lock", "plugin.json", ".codex-plugin/plugin.json", ".app.json"]
 exclude = ["**/.venv", "**/.venv/**", "**/__pycache__", "**/*.pyc", "**/backends.json", "docs/internal-*", "docs/private-*", "docs/audit-*", "docs/reference-review.md", "docs/review-followups.md", "docs/local-test-checklist.md", "**/.env", "**/.env.*", "**/*.pem", "**/*.key"]
 
 [tool.pytest.ini_options]

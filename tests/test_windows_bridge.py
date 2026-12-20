@@ -324,3 +324,51 @@ def test_windows_stdio_lifecycle_is_owned_and_closed_by_one_worker_task():
         assert opened_tasks == closed_tasks
 
     run(check())
+
+
+def test_normalize_direct_tool_strips_output_schema_on_dispatch_only():
+    dispatch_tool = types.Tool(
+        name="alf_dispatch",
+        inputSchema={"type": "object"},
+        outputSchema={"type": "object", "additionalProperties": True},
+    )
+    caps_tool = types.Tool(
+        name="alf_capabilities",
+        inputSchema={"type": "object"},
+        outputSchema={"type": "object", "additionalProperties": True},
+    )
+    assert _bridge._normalize_direct_tool(dispatch_tool).outputSchema is None
+    assert _bridge._normalize_direct_tool(caps_tool).outputSchema == {
+        "type": "object",
+        "additionalProperties": True,
+    }
+
+
+def test_offline_upstream_keeps_windows_capabilities_and_marks_doctor_unhealthy():
+    async def check():
+        upstream = session()
+        upstream.call_tool.side_effect = ConnectionError("SSH host unreachable")
+        windows = session(("PowerShell",))
+        bridge = Bridge(upstream, backend(windows))
+
+        caps = await bridge.call("alf_capabilities", {})
+        assert caps.structuredContent["upstream_online"] is False
+        assert caps.structuredContent["gateway_available"] is True
+        devices = {d["id"]: d for d in caps.structuredContent["devices"]}
+        assert devices["windows-main"]["online"] is True
+
+        doc = await bridge.call("alf_doctor", {})
+        assert doc.structuredContent["success"] is False
+        assert doc.structuredContent["report"]["healthy"] is False
+        assert doc.structuredContent["report"]["upstream_online"] is False
+
+    run(check())
+
+
+def test_stdio_params_preserves_programdata_on_win32(monkeypatch):
+    monkeypatch.setattr(_bridge.sys, "platform", "win32")
+    monkeypatch.setenv("PROGRAMDATA", r"C:\ProgramData")
+    params = _bridge._stdio_params({"command": "ssh"})
+    assert params.env == {"PROGRAMDATA": r"C:\ProgramData"}
+    explicit = _bridge._stdio_params({"command": "ssh", "env": {"PROGRAMDATA": r"D:\Custom"}})
+    assert explicit.env == {"PROGRAMDATA": r"D:\Custom"}

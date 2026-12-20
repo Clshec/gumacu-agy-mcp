@@ -11,7 +11,7 @@ from alf_control.config import profile
 mcp = FastMCP("Alf Control", instructions=(
     "Discover alf_capabilities, then alf_dispatch to the owning device. "
     "Read ssh_catalog/windows_catalog before choosing native tool arguments. "
-    "ChatGPT directs every operation. Failed operations must not be blindly replayed."
+    "The MCP client directs every operation. Failed operations must not be blindly replayed."
 ))
 mcp._mcp_server.version = __version__
 register_capability_tools(mcp)

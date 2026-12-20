@@ -91,3 +91,4 @@ docs/audit-*.md
 
 .alf-control/
 integrations/windows-mcp/backends.json
+integrations/antigravity/backends.json

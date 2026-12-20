@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "alf-control": {
+      "command": "C:\\Users\\<operator>\\.gemini\\integrations\\alf-control\\.venv\\Scripts\\python.exe",
+      "args": [
+        "C:\\Users\\<operator>\\.gemini\\integrations\\alf-control\\bridge.py",
+        "--config",
+        "C:\\Users\\<operator>\\.gemini\\integrations\\alf-control\\backends.json"
+      ],
+      "disabled": false,
+      "env": {
+        "ANONYMIZED_TELEMETRY": "false",
+        "PROGRAMDATA": "C:\\ProgramData",
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}

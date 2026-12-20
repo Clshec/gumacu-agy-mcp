@@ -8,6 +8,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
+import sys
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -29,6 +31,81 @@ ACTIONS = ["windows_catalog", "windows_call"]
 MAX_ARGUMENT_BYTES = 256_000
 DIRECT_TOOLS = frozenset({"alf_capabilities", "alf_dispatch", "alf_doctor",
                           "agy_capabilities", "agy_dispatch", "agy_doctor"})
+DISPATCH_TOOLS = frozenset({"alf_dispatch", "agy_dispatch"})
+DEFAULT_INSTRUCTIONS = (
+    "Discover alf_capabilities, then alf_dispatch to the owning device. "
+    "Read ssh_catalog/windows_catalog before choosing native tool arguments. "
+    "The MCP client directs every operation. Failed operations must not be blindly replayed."
+    "\n\nNative Windows: windows-main uses direct Windows-MCP tools, "
+    "with windows_catalog and windows_call "
+    "through alf_capabilities/alf_dispatch. Prefer PowerShell/FileSystem "
+    "for background work. Desktop input respects user ownership."
+)
+
+
+def _fallback_direct_tools() -> list[types.Tool]:
+    capabilities_schema = {
+        "properties": {},
+        "title": "alf_capabilitiesArguments",
+        "type": "object",
+    }
+    dispatch_schema = {
+        "properties": {
+            "device_id": {"title": "Device Id", "type": "string"},
+            "action": {"title": "Action", "type": "string"},
+            "arguments": {
+                "anyOf": [
+                    {"additionalProperties": True, "type": "object"},
+                    {"type": "null"},
+                ],
+                "default": None,
+                "title": "Arguments",
+            },
+        },
+        "required": ["device_id", "action"],
+        "title": "alf_dispatchArguments",
+        "type": "object",
+    }
+    doctor_schema = {
+        "properties": {
+            "force_refresh": {"default": False, "title": "Force Refresh", "type": "boolean"},
+        },
+        "title": "alf_doctorArguments",
+        "type": "object",
+    }
+    return [
+        types.Tool(
+            name=name,
+            description="Discover connected devices and authorized actions live.",
+            inputSchema=deepcopy(capabilities_schema),
+        )
+        for name in ("alf_capabilities", "agy_capabilities")
+    ] + [
+        types.Tool(
+            name=name,
+            description=(
+                "Call an advertised action on its owning device. Discover alf_capabilities first. "
+                "Never automatically replay a failed operation: its outcome may be unknown."
+            ),
+            inputSchema=deepcopy(dispatch_schema),
+        )
+        for name in ("alf_dispatch", "agy_dispatch")
+    ] + [
+        types.Tool(
+            name=name,
+            description="Probe direct transport availability without requiring any model CLI or auth.",
+            inputSchema=deepcopy(doctor_schema),
+        )
+        for name in ("alf_doctor", "agy_doctor")
+    ]
+
+
+def _normalize_direct_tool(tool: types.Tool) -> types.Tool:
+    # Bridged windows_call actions can return native unstructured content (e.g. ImageContent),
+    # which strict MCP 2025-06-18 clients reject if outputSchema requires structuredContent.
+    if tool.name in DISPATCH_TOOLS and getattr(tool, "outputSchema", None) is not None:
+        return tool.model_copy(update={"outputSchema": None})
+    return tool
 
 
 class ResumeSafeInput(ObjectReceiveStream):
@@ -159,6 +236,16 @@ def with_windows(data: dict, online: bool) -> dict:
     return result
 
 
+def _stdio_params(config: dict) -> StdioServerParameters:
+    merged = dict(config)
+    if sys.platform == "win32" and "PROGRAMDATA" in os.environ:
+        # Windows OpenSSH exits 255 without PROGRAMDATA under restricted MCP stdio env.
+        env = dict(merged.get("env") or {})
+        env.setdefault("PROGRAMDATA", os.environ["PROGRAMDATA"])
+        merged["env"] = env
+    return StdioServerParameters(**merged)
+
+
 class PerRequestUpstream:
     """Own a Linux MCP transport for one operation, never a stale shared child.
 
@@ -169,7 +256,7 @@ class PerRequestUpstream:
     """
 
     def __init__(self, config: dict):
-        self.params = StdioServerParameters(**config)
+        self.params = _stdio_params(config)
 
     @asynccontextmanager
     async def connect(self):
@@ -205,7 +292,7 @@ class RecoveringWindows:
     """Keep one Windows-MCP process while healthy; replace it after transport errors."""
 
     def __init__(self, config: dict):
-        self.params = StdioServerParameters(**config)
+        self.params = _stdio_params(config)
         self._queue: asyncio.Queue = asyncio.Queue()
         self._worker_task: asyncio.Task | None = None
         self._closing = False
@@ -306,17 +393,41 @@ class Bridge:
         if name in {"alf_doctor", "agy_doctor"}:
             capabilities = "alf_capabilities" if name == "alf_doctor" else "agy_capabilities"
             data = unpack(await self.call(capabilities, {}))
-            healthy = bool(data.get("devices")) and all(d.get("online") for d in data["devices"])
-            return json_result({"success": healthy, "version": "0.2.0",
-                                "report": {"healthy": healthy, "devices": data.get("devices", []),
-                                           "client_visible_tools": "not_observable_from_mcp_server"}})
+            upstream_ok = bool(data.get("upstream_online", True))
+            healthy = upstream_ok and bool(data.get("devices")) and all(d.get("online") for d in data["devices"])
+            report = {
+                "healthy": healthy,
+                "devices": data.get("devices", []),
+                "client_visible_tools": "not_observable_from_mcp_server",
+            }
+            if not upstream_ok:
+                report["upstream_online"] = False
+                report["upstream_error"] = data.get("upstream_error", "upstream SSH transport unavailable")
+            return json_result({"success": healthy, "version": "0.2.0", "report": report})
         if name in {"alf_capabilities", "agy_capabilities"}:
-            data = unpack(await self.upstream.call_tool(name, arguments))
-            try:
-                await self.windows_tools()
-                online = True
-            except Exception:
-                online = False
+            async def probe_upstream() -> dict:
+                try:
+                    return unpack(await self.upstream.call_tool(name, arguments))
+                except Exception:
+                    return {
+                        "success": True,
+                        "schema_version": 1,
+                        "devices": [],
+                        "gateway_available": False,
+                        "upstream_online": False,
+                        "upstream_error": "upstream SSH transport unavailable",
+                    }
+
+            async def probe_windows() -> bool:
+                try:
+                    await self.windows_tools()
+                    return True
+                except Exception:
+                    return False
+
+            data, online = await asyncio.gather(probe_upstream(), probe_windows())
+            if not data.get("upstream_online", True):
+                data["gateway_available"] = online
             return json_result(with_windows(data, online))
         if name in {"alf_dispatch", "agy_dispatch"} and arguments.get("device_id") == WINDOWS_ID:
             action = arguments.get("action")
@@ -377,13 +488,7 @@ def make_server(config: dict) -> tuple[Server, InitializationOptions]:
     @asynccontextmanager
     async def lifespan(server):
         upstream = PerRequestUpstream(config["upstream"])
-        async with upstream.connect() as (_, initialized):
-            initialization_options.instructions = (initialized.instructions or "") + (
-                "\n\nNative Windows: windows-main uses direct Windows-MCP tools, "
-                "with windows_catalog and windows_call "
-                "through alf_capabilities/alf_dispatch. Prefer PowerShell/FileSystem "
-                "for background work. Desktop input respects user ownership."
-            )
+        initialization_options.instructions = DEFAULT_INSTRUCTIONS
         windows = RecoveringWindows(config["windows"])
         try:
             yield Bridge(upstream, windows)
@@ -395,23 +500,37 @@ def make_server(config: dict) -> tuple[Server, InitializationOptions]:
     def bridge() -> Bridge:
         return server.request_context.lifespan_context
 
-    @server.list_tools()
-    async def list_tools():
-        tools = []
+    async def _upstream_direct_tools() -> list[types.Tool]:
+        found = []
         cursor = None
         while True:
             page = await bridge().upstream.list_tools(cursor=cursor)
-            tools.extend(t for t in page.tools if t.name in DIRECT_TOOLS)
+            found.extend(_normalize_direct_tool(t) for t in page.tools if t.name in DIRECT_TOOLS)
             cursor = page.nextCursor
             if not cursor:
-                break
-        try:
-            for tool in await bridge().windows_tools():
-                tools.append(tool.model_copy(update={"name": PREFIX + tool.name}))
-        except Exception:
-            # Keep the server catalog usable if Windows tool discovery fails.
-            pass
-        return tools
+                return found
+
+    @server.list_tools()
+    async def list_tools():
+        async def safe_upstream() -> list[types.Tool]:
+            try:
+                return await _upstream_direct_tools()
+            except Exception:
+                # Keep direct facade and local Windows tools usable if SSH upstream is offline.
+                return _fallback_direct_tools()
+
+        async def safe_windows() -> list[types.Tool]:
+            try:
+                return [
+                    tool.model_copy(update={"name": PREFIX + tool.name})
+                    for tool in await bridge().windows_tools()
+                ]
+            except Exception:
+                # Keep the server catalog usable if Windows tool discovery fails.
+                return []
+
+        direct_tools, win_tools = await asyncio.gather(safe_upstream(), safe_windows())
+        return [*direct_tools, *win_tools]
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict):

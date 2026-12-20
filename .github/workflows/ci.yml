@@ -37,7 +37,7 @@ jobs:
         run: uv sync --locked --python 3.12
 
       - name: Lint (ruff)
-        run: uv run --python 3.12 ruff check src tests scripts integrations/windows-mcp
+        run: uv run --python 3.12 ruff check src tests scripts integrations/windows-mcp integrations/antigravity
 
       - name: Run pytest
         run: uv run --python 3.12 pytest -q

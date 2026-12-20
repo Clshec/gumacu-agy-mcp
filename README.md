@@ -33,7 +33,8 @@ uv run alf-control
 `alf-control` speaks MCP over stdio; it is not a public unauthenticated HTTP server.
 Use an existing authenticated private tunnel/SSH connection for a remote host.
 See [installation](docs/installation.md), [SSH configuration](docs/ssh-backend.md),
-[Windows integration](integrations/windows-mcp/README.md), and
+[Windows integration](integrations/windows-mcp/README.md),
+[Antigravity integration](integrations/antigravity/README.md), and
 [migration](docs/migration.md) before replacing an existing installation.
 
 Typical call sequence:
@@ -81,7 +82,7 @@ for log signatures, safe recovery steps, regression checks and limitations.
 
 ```sh
 uv sync --locked
-uv run ruff check src tests scripts integrations/windows-mcp
+uv run ruff check src tests scripts integrations/windows-mcp integrations/antigravity
 uv run pytest -q
 uv build
 uv run python scripts/check_release_artifacts.py

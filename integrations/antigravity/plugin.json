@@ -1,0 +1,21 @@
+{
+  "name": "alf-control",
+  "displayName": "Alf Control",
+  "version": "0.2.0",
+  "description": "Direct MCP access to authorized Linux servers and Windows devices across hosting providers for Google Antigravity (AGY).",
+  "author": {
+    "name": "Gumacu"
+  },
+  "repository": "https://github.com/Clshec/gumacu-agy-mcp",
+  "license": "MIT",
+  "keywords": [
+    "antigravity",
+    "agy",
+    "mcp",
+    "ssh",
+    "windows",
+    "servers",
+    "devices",
+    "multi-provider"
+  ]
+}
